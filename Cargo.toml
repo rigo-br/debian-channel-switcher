@@ -1,0 +1,20 @@
+[package]
+name = "debian-channel-switcher"
+version = "26.3.5"
+edition = "2021"
+description = "Switch Debian between Testing and Sid"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "debian-channel-switcher"
+path = "src/main.rs"
+
+[[bin]]
+name = "dcs-backend"
+path = "src/backend.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.9" }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+gio = "0.20"
+glib = "0.20"

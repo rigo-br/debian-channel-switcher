@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Debian Channel Switcher
+Name[pt_BR]=Alternador de Canais Debian
+Comment=Switch between Debian Testing and Sid
+Comment[pt_BR]=Alterne entre Debian Testing e Sid
+Exec=debian-channel-switcher
+Icon=debian-channel-switcher
+Terminal=false
+Type=Application
+Categories=System;Settings;
+StartupNotify=true

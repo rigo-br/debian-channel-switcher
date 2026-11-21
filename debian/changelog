@@ -1,0 +1,154 @@
+debian-channel-switcher (26.3.5) unstable; urgency=medium
+
+  * Synchronize application and Debian package release metadata at 26.3.5.
+  * Keep Cargo.lock generation as a one-time bootstrap when no lockfile is present.
+  * Run backend tests and release compilation in locked mode after lockfile generation.
+  * Document prior manual VM smoke testing separately from automated Rust/build validation.
+  * Preserve the existing Testing/Sid behavior and feature scope.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 20:45:00 -0300
+
+debian-channel-switcher (26.3.4) unstable; urgency=medium
+
+  * Add a one-time Cargo.lock bootstrap to the helper build script and Debian rules.
+  * Retain --locked for backend tests and release compilation after lockfile creation.
+  * Clarify that manual VM smoke testing was performed, while automated Rust tests and package generation remain separate checks.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 20:30:00 -0300
+
+debian-channel-switcher (26.3.3) unstable; urgency=medium
+
+  * Synchronize application and package release metadata at 26.3.3.
+  * Require a committed Cargo.lock for release builds instead of resolving dependencies implicitly.
+  * Run backend regression tests and compile with --locked in Debian packaging rules.
+  * Keep the application feature set and Testing/Sid switching behavior unchanged.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 15:00:00 -0300
+
+debian-channel-switcher (26.3.2) unstable; urgency=medium
+
+  * Correct Debian changelog structure by restoring the missing 26.3.0 version heading.
+  * Update README release title and installation examples to 26.3.2.
+  * Prepare the release metadata for a locked Cargo build; Cargo.lock must be generated with Cargo on Debian before final packaging.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 18:00:00 -0300
+
+debian-channel-switcher (26.3.1) unstable; urgency=medium
+
+  * Recognize deb.debian.org/debian-security as an official Debian security URI.
+  * Apply security-source detection consistently to legacy .list and Deb822 .sources entries.
+  * Add regression tests for disabling and restoring the modern security mirror on both formats.
+  * Correct the application version displayed in the GTK interface.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 17:30:00 -0300
+
+debian-channel-switcher (26.3.0) unstable; urgency=medium
+
+  * Fix Deb822 URI tokenization for legacy cdrom URIs containing spaces in bracketed labels.
+  * Preserve correct detection of multiple URIs so mixed CD-ROM/network stanzas remain safely refused.
+  * Add regression coverage for bracketed CD-ROM URI parsing.
+  * Keep the existing Testing/Sid switching scope and transaction behavior unchanged.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 17:15:00 -0300
+
+debian-channel-switcher (26.2.9) unstable; urgency=medium
+
+  * Migrate the application's managed legacy .list entries to one canonical Deb822 .sources file.
+  * Enable existing disabled DCS-managed Deb822 archive stanzas while preserving fields and source options.
+  * Convert legacy entries when no Deb822 source exists and refuse unknown options to prevent configuration loss.
+  * Preserve third-party entries and disable migrated legacy entries only after the canonical source is written.
+  * Back up existing files and roll back earlier writes if a later migration write fails.
+  * Add regression tests for legacy migration, option preservation, and security-only source configurations.
+  * Exclude security-only suites from primary-channel detection and refuse changes that would leave no active Debian archive source.
+  * Run backend regression tests automatically before producing the release .deb.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:45:00 -0300
+
+debian-channel-switcher (26.2.8) unstable; urgency=medium
+
+  * Preserve CRLF line endings when rewriting classic APT .list files.
+  * Preserve the absence of a final newline in modified .list files.
+  * Add regression tests for line-ending preservation.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 17:00:00 -0300
+
+debian-channel-switcher (26.2.7) unstable; urgency=medium
+
+  * Ignore unrelated third-party source symlinks during channel switching.
+  * Continue to block symlinked files that contain managed official Debian sources.
+  * Preserve safe handling of previously disabled DCS-managed security entries.
+  * Add regression tests for symlink source classification.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:55:00 -0300
+
+debian-channel-switcher (26.2.6) unstable; urgency=medium
+
+  * Recognize both cdrom: and cdrom:// URI schemes in Deb822 sources.
+  * Detect and disable one-line CD-ROM sources even when source options precede the URI.
+  * Add regression tests for legacy CD-ROM URI syntax and option-bearing entries.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:50:00 -0300
+
+debian-channel-switcher (26.2.5) unstable; urgency=medium
+
+  * Preserve Debian Testing updates suites when rewriting Deb822 multi-suite sources.
+  * Map updates pockets safely to Sid without generating invalid sid-updates suites.
+  * Deduplicate suite tokens after channel mapping.
+  * Serialize channel changes with a kernel-managed process lock.
+  * Report incomplete rollback explicitly and point to the transaction backup.
+  * Add regression tests for multi-suite Deb822 mappings.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:45:00 -0300
+
+debian-channel-switcher (26.2.4) unstable; urgency=medium
+
+  * Disable active Deb822 cdrom:// source stanzas while preserving their original definitions.
+  * Strengthen atomic source-file replacement with exclusive temporary-file creation and parent-directory synchronization.
+  * Correct the mixed-channel recovery explanation in the interface.
+  * Add regression tests for Deb822 CD-ROM handling.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:35:00 -0300
+
+debian-channel-switcher (26.2.3) unstable; urgency=medium
+
+  * Rewrite active official Debian suites in place instead of disabling source files and creating a replacement list.
+  * Preserve Deb822 Types, Components, Signed-By, Architectures, and other source fields while switching channels.
+  * Preserve one-line source options and components while replacing the suite token.
+  * Handle Debian security source entries separately when switching between Testing and Sid.
+  * Include regression tests for Deb822 and one-line source preservation.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:20:00 -0300
+
+debian-channel-switcher (26.2.2) unstable; urgency=medium
+
+  * Ignore unrelated cached Testing Release metadata when detecting the active codename.
+  * Require matching installed-codename metadata with Suite: testing.
+  * Disable stale CD-ROM installation source lines during a confirmed switch, preserving originals and backing up the file.
+  * Add regression tests for CD-ROM source handling.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 16:10:00 -0300
+
+debian-channel-switcher (26.2.1) unstable; urgency=medium
+  * Recognize the active Testing codename from signed APT Release metadata.
+  * Allow choosing a destination when recognized Testing and Sid sources are mixed.
+  * Add the testing-security source when switching to Testing.
+  * Keep build cleanup and failure handling in a single EXIT trap.
+
+  * Add a visible native application header bar.
+  * Increase default window height and retain responsive vertical scrolling.
+  * Add localized “Feito por Rigo” footer credit.
+  * Reuse a shared Cargo target directory to speed up subsequent builds.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 15:00:00 -0300
+
+debian-channel-switcher (26.2.0) unstable; urgency=medium
+
+  * Refuse switching when official APT sources use unsupported suites.
+  * Avoid treating a Stable release codename as Debian Testing.
+  * Refuse mixed official/third-party Deb822 URI stanzas.
+  * Avoid replacing symbolic-link APT source files.
+  * Add only binary package sources by default.
+  * Reflect the active channel in the interface and disable unsafe actions.
+  * Declare deterministic GTK4/libadwaita runtime dependencies.
+
+ -- Rigo <rigo@localhost>  Sat, 21 Nov 2026 14:50:00 -0300

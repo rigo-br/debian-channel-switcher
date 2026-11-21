@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+
+%:
+	dh $@
+
+override_dh_auto_test:
+	if [ ! -s Cargo.lock ]; then cargo generate-lockfile; fi
+	cargo test --locked --bin dcs-backend
+
+override_dh_auto_build:
+	cargo build --release --locked
+
+override_dh_auto_install:
+	install -D -m 0755 target/release/debian-channel-switcher debian/debian-channel-switcher/usr/bin/debian-channel-switcher
+	install -D -m 0755 target/release/dcs-backend debian/debian-channel-switcher/usr/lib/debian-channel-switcher/dcs-backend
+	install -D -m 0644 data/org.rigobr.DebianChannelSwitcher.desktop debian/debian-channel-switcher/usr/share/applications/org.rigobr.DebianChannelSwitcher.desktop
+	install -D -m 0644 data/org.rigobr.DebianChannelSwitcher.svg debian/debian-channel-switcher/usr/share/icons/hicolor/scalable/apps/debian-channel-switcher.svg
+	install -D -m 0644 data/org.rigobr.DebianChannelSwitcher.policy debian/debian-channel-switcher/usr/share/polkit-1/actions/org.rigobr.DebianChannelSwitcher.policy

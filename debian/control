@@ -1,0 +1,14 @@
+Source: debian-channel-switcher
+Section: admin
+Priority: optional
+Maintainer: Rigo <rigo@localhost>
+Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config, libgtk-4-dev, libadwaita-1-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: debian-channel-switcher
+Architecture: any
+Depends: \${shlibs:Depends}, \${misc:Depends}, polkitd, pkexec, apt
+Description: Switch Debian between Testing and Sid
+ A GTK4/libadwaita utility to inspect and switch the official Debian
+ APT repositories between Testing and Sid, preserving existing sources.
