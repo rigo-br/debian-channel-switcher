@@ -1,49 +1,135 @@
 use adw::prelude::*;
+use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::Command;
 
-const VERSION: &str = "26.3.5";
+const VERSION: &str = "27.4.3";
 const INSTALLED_BACKEND: &str = "/usr/lib/debian-channel-switcher/dcs-backend";
+
+fn backend_status_argv(backend: &std::path::Path) -> [&OsStr; 2] {
+    [backend.as_os_str(), OsStr::new("status")]
+}
 
 fn backend_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("dcs-backend");
-            if sibling.is_file() { return sibling; }
+            if sibling.is_file() {
+                return sibling;
+            }
         }
     }
     PathBuf::from(INSTALLED_BACKEND)
 }
 
-fn pt_br() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().any(|key| {
-        std::env::var(key).unwrap_or_default().to_lowercase().starts_with("pt_br")
-    })
+fn locale_is_pt_br(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> bool {
+    let selected = [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .unwrap_or("");
+    let normalized = selected.to_ascii_lowercase();
+    normalized == "pt_br" || normalized.starts_with("pt_br.") || normalized.starts_with("pt_br@")
 }
-fn tr<'a>(pt: &'a str, en: &'a str) -> &'a str { if pt_br() { pt } else { en } }
 
-fn backend_status() -> String {
-    let backend = backend_path();
-    match Command::new(&backend).arg("status").output() {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            if err.is_empty() { format!("error: {}", tr("backend retornou um erro", "backend returned an error")) }
-            else { format!("error: {err}") }
-        }
-        Err(e) => format!("error: {} ({})", e, backend.display()),
+fn pt_br() -> bool {
+    let lc_all = std::env::var("LC_ALL").ok();
+    let lc_messages = std::env::var("LC_MESSAGES").ok();
+    let lang = std::env::var("LANG").ok();
+    locale_is_pt_br(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+}
+fn tr<'a>(pt: &'a str, en: &'a str) -> &'a str {
+    if pt_br() {
+        pt
+    } else {
+        en
     }
+}
+
+fn backend_status_async<F>(callback: F)
+where
+    F: FnOnce(String) + 'static,
+{
+    let backend = backend_path();
+    let argv = backend_status_argv(&backend);
+    let child = match gio::Subprocess::newv(
+        &argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+    ) {
+        Ok(child) => child,
+        Err(error) => {
+            callback(format!("error: {} ({})", error, backend.display()));
+            return;
+        }
+    };
+
+    let completed_child = child.clone();
+    child.communicate_utf8_async(None, None::<&gio::Cancellable>, move |result| {
+        let state = match result {
+            Ok((stdout, _stderr)) if completed_child.is_successful() => stdout
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "error: empty response from backend".to_string()),
+            Ok((_, stderr)) => {
+                let message = stderr
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| {
+                        tr("backend retornou um erro", "backend returned an error").to_string()
+                    });
+                format!("error: {message}")
+            }
+            Err(error) => format!("error: {error}"),
+        };
+        callback(state);
+    });
 }
 
 fn status_text(state: &str) -> (&'static str, &'static str, &'static str) {
     match state {
-        "testing" => (tr("Debian Testing", "Debian Testing"), tr("Canal ativo", "Active channel"), "emblem-ok-symbolic"),
-        "sid" => (tr("Debian Sid", "Debian Sid"), tr("Canal ativo", "Active channel"), "emblem-ok-symbolic"),
-        "mixed" => (tr("Repositórios misturados", "Mixed repositories"), tr("Requer atenção", "Needs attention"), "dialog-warning-symbolic"),
-        "unknown" => (tr("Canal não identificado", "Unknown channel"), tr("Verifique as fontes APT", "Check APT sources"), "dialog-question-symbolic"),
-        "unsupported" => (tr("Fontes não suportadas", "Unsupported APT sources"), tr("Resolva as fontes oficiais antes de trocar", "Resolve official sources before switching"), "dialog-warning-symbolic"),
-        "not-debian" => (tr("Distribuição não suportada", "Unsupported distribution"), tr("Este app é exclusivo para Debian", "This app supports Debian only"), "dialog-error-symbolic"),
-        _ => (tr("Backend indisponível", "Backend unavailable"), tr("Não foi possível consultar o sistema", "Could not query the system"), "dialog-error-symbolic"),
+        "testing" => (
+            tr("Debian Testing", "Debian Testing"),
+            tr("Canal ativo", "Active channel"),
+            "emblem-ok-symbolic",
+        ),
+        "sid" => (
+            tr("Debian Sid", "Debian Sid"),
+            tr("Canal ativo", "Active channel"),
+            "emblem-ok-symbolic",
+        ),
+        "mixed" => (
+            tr("Repositórios misturados", "Mixed repositories"),
+            tr("Requer atenção", "Needs attention"),
+            "dialog-warning-symbolic",
+        ),
+        "unknown" => (
+            tr("Canal não identificado", "Unknown channel"),
+            tr("Verifique as fontes APT", "Check APT sources"),
+            "dialog-question-symbolic",
+        ),
+        "unsupported" => (
+            tr("Fontes não suportadas", "Unsupported APT sources"),
+            tr(
+                "Resolva as fontes oficiais antes de trocar",
+                "Resolve official sources before switching",
+            ),
+            "dialog-warning-symbolic",
+        ),
+        "not-debian" => (
+            tr("Distribuição não suportada", "Unsupported distribution"),
+            tr(
+                "Este app é exclusivo para Debian",
+                "This app supports Debian only",
+            ),
+            "dialog-error-symbolic",
+        ),
+        _ => (
+            tr("Backend indisponível", "Backend unavailable"),
+            tr(
+                "Não foi possível consultar o sistema",
+                "Could not query the system",
+            ),
+            "dialog-error-symbolic",
+        ),
     }
 }
 
@@ -90,10 +176,22 @@ fn update_status(
         badge.remove_css_class(class);
     }
     match state {
-        "testing" | "sid" => { marker.add_css_class("success"); badge.add_css_class("success"); }
-        "mixed" | "unsupported" | "unknown" => { marker.add_css_class("warning"); badge.add_css_class("warning"); }
-        "not-debian" => { marker.add_css_class("error"); badge.add_css_class("error"); }
-        _ => { marker.add_css_class("dim-label"); badge.add_css_class("dim-label"); }
+        "testing" | "sid" => {
+            marker.add_css_class("success");
+            badge.add_css_class("success");
+        }
+        "mixed" | "unsupported" | "unknown" => {
+            marker.add_css_class("warning");
+            badge.add_css_class("warning");
+        }
+        "not-debian" => {
+            marker.add_css_class("error");
+            badge.add_css_class("error");
+        }
+        _ => {
+            marker.add_css_class("dim-label");
+            badge.add_css_class("dim-label");
+        }
     }
 }
 
@@ -102,16 +200,13 @@ fn update_channel_buttons(testing: &gtk::Button, sid: &gtk::Button, state: &str)
     // Unknown or unsupported configurations remain blocked.
     testing.set_sensitive(state == "sid" || state == "mixed");
     sid.set_sensitive(state == "testing" || state == "mixed");
-    if state == "testing" {
-        testing.remove_css_class("suggested-action");
-        sid.add_css_class("suggested-action");
-    } else if state == "sid" {
-        sid.remove_css_class("suggested-action");
-        testing.add_css_class("suggested-action");
-    } else {
-        testing.remove_css_class("suggested-action");
-        sid.remove_css_class("suggested-action");
-    }
+
+    // These buttons use a custom `card` child layout. Combining `card` with
+    // Adwaita's `suggested-action` can make the child label/icon inherit a
+    // foreground color with insufficient contrast in light themes. Sensitivity
+    // already identifies the available action, so keep the card styling neutral.
+    testing.remove_css_class("suggested-action");
+    sid.remove_css_class("suggested-action");
 }
 
 fn switch_channel(
@@ -142,7 +237,10 @@ fn switch_channel(
         .modal(true)
         .message_type(gtk::MessageType::Warning)
         .buttons(gtk::ButtonsType::OkCancel)
-        .text(tr("Confirmar alteração dos repositórios?", "Change repository configuration?"))
+        .text(tr(
+            "Confirmar alteração dos repositórios?",
+            "Change repository configuration?",
+        ))
         .secondary_text(format!("{}\n\n{}", target_name, warning))
         .build();
 
@@ -155,28 +253,101 @@ fn switch_channel(
     let sid_control = sid_button.clone();
     dialog.connect_response(move |dialog, response| {
         dialog.close();
-        if response != gtk::ResponseType::Ok { return; }
+        if response != gtk::ResponseType::Ok {
+            return;
+        }
+
+        testing_control.set_sensitive(false);
+        sid_control.set_sensitive(false);
+        detail.set_text(tr(
+            "Solicitando autorização e aplicando a alteração…",
+            "Requesting authorization and applying the change…",
+        ));
 
         let backend = backend_path();
-        let result = Command::new("pkexec").arg(&backend).arg("switch").arg(target).output();
-        match result {
-            Ok(out) if out.status.success() => {
-                let state = backend_status();
-                update_status(&title, &subtitle, &marker, &badge, &state);
-                update_channel_buttons(&testing_control, &sid_control, &state);
-                detail.set_text(tr(
-                    "Canais alterados. Execute «sudo apt update» para atualizar os índices. Revise as alterações propostas antes de atualizar pacotes.",
-                    "Channel changed. Run “sudo apt update” to refresh indexes. Review proposed changes before upgrading packages."
-                ));
+        let argv = [
+            OsStr::new("/usr/bin/pkexec"),
+            backend.as_os_str(),
+            OsStr::new("switch"),
+            OsStr::new(target),
+        ];
+        let child = match gio::Subprocess::newv(
+            &argv,
+            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+        ) {
+            Ok(child) => child,
+            Err(error) => {
+                let title = title.clone();
+                let subtitle = subtitle.clone();
+                let marker = marker.clone();
+                let badge = badge.clone();
+                let detail = detail.clone();
+                let testing_control = testing_control.clone();
+                let sid_control = sid_control.clone();
+                backend_status_async(move |state| {
+                    update_status(&title, &subtitle, &marker, &badge, &state);
+                    update_channel_buttons(&testing_control, &sid_control, &state);
+                    detail.set_text(&format!(
+                        "{}: {error}",
+                        tr("Falha ao iniciar pkexec", "Could not start pkexec")
+                    ));
+                });
+                return;
             }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let msg = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { tr("Operação cancelada ou recusada.", "Operation cancelled or denied.").to_string() };
-                detail.set_text(&format!("{}: {msg}", tr("Não foi possível alterar os canais", "Could not change channels")));
-            }
-            Err(e) => detail.set_text(&format!("{}: {e}", tr("Falha ao iniciar pkexec", "Could not start pkexec"))),
-        }
+        };
+
+        let completed_child = child.clone();
+        // Clone the widgets while still inside the Fn response handler. The
+        // communicate callback is move-captured and must not consume values
+        // owned by the reusable GTK response closure.
+        let title_after_switch = title.clone();
+        let subtitle_after_switch = subtitle.clone();
+        let marker_after_switch = marker.clone();
+        let badge_after_switch = badge.clone();
+        let detail_after_switch = detail.clone();
+        let testing_after_switch = testing_control.clone();
+        let sid_after_switch = sid_control.clone();
+
+        child.communicate_utf8_async(None, None::<&gio::Cancellable>, move |result| {
+            let (success, message) = match result {
+                Ok((_stdout, _stderr)) if completed_child.is_successful() => (true, String::new()),
+                Ok((stdout, stderr)) => {
+                    let stderr = stderr.map(|value| value.to_string()).unwrap_or_default();
+                    let stdout = stdout.map(|value| value.to_string()).unwrap_or_default();
+                    let message = if !stderr.trim().is_empty() {
+                        stderr.trim().to_string()
+                    } else if !stdout.trim().is_empty() {
+                        stdout.trim().to_string()
+                    } else {
+                        tr("Operação cancelada ou recusada.", "Operation cancelled or denied.").to_string()
+                    };
+                    (false, message)
+                }
+                Err(error) => (false, error.to_string()),
+            };
+
+            backend_status_async(move |state| {
+                update_status(
+                    &title_after_switch,
+                    &subtitle_after_switch,
+                    &marker_after_switch,
+                    &badge_after_switch,
+                    &state,
+                );
+                update_channel_buttons(&testing_after_switch, &sid_after_switch, &state);
+                if success {
+                    detail_after_switch.set_text(tr(
+                        "Canais alterados. Execute «sudo apt update» para atualizar os índices. Revise as alterações propostas antes de atualizar pacotes.",
+                        "Channel changed. Run “sudo apt update” to refresh indexes. Review proposed changes before upgrading packages."
+                    ));
+                } else {
+                    detail_after_switch.set_text(&format!(
+                        "{}: {message}",
+                        tr("Não foi possível alterar os canais", "Could not change channels")
+                    ));
+                }
+            });
+        });
     });
     dialog.present();
 }
@@ -215,7 +386,7 @@ fn build_ui(app: &adw::Application) {
     heading.add_css_class("title-1");
     let intro = gtk::Label::new(Some(tr(
         "Escolha entre Testing e Sid e gerencie a origem das atualizações do sistema.",
-        "Choose between Testing and Sid to manage your system's update source."
+        "Choose between Testing and Sid to manage your system's update source.",
     )));
     intro.set_xalign(0.0);
     intro.set_wrap(true);
@@ -339,7 +510,8 @@ fn build_ui(app: &adw::Application) {
     let safety_header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let safety_icon = gtk::Image::from_icon_name("security-high-symbolic");
     safety_icon.set_pixel_size(18);
-    let safety_title = gtk::Label::new(Some(tr("Informações importantes", "Important information")));
+    let safety_title =
+        gtk::Label::new(Some(tr("Informações importantes", "Important information")));
     safety_title.set_xalign(0.0);
     safety_title.add_css_class("heading");
     safety_header.append(&safety_icon);
@@ -373,9 +545,30 @@ fn build_ui(app: &adw::Application) {
     footer.append(&version);
     content.append(&footer);
 
-    let state = backend_status();
-    update_status(&status_title, &status_subtitle, &marker, &status_badge, &state);
-    update_channel_buttons(&testing_button, &sid_button, &state);
+    status_title.set_text(tr("Consultando…", "Checking…"));
+    status_subtitle.set_text(tr("Lendo as fontes APT…", "Reading APT sources…"));
+    testing_button.set_sensitive(false);
+    sid_button.set_sensitive(false);
+    refresh.set_sensitive(false);
+
+    let initial_title = status_title.clone();
+    let initial_subtitle = status_subtitle.clone();
+    let initial_marker = marker.clone();
+    let initial_badge = status_badge.clone();
+    let initial_testing = testing_button.clone();
+    let initial_sid = sid_button.clone();
+    let initial_refresh = refresh.clone();
+    backend_status_async(move |state| {
+        update_status(
+            &initial_title,
+            &initial_subtitle,
+            &initial_marker,
+            &initial_badge,
+            &state,
+        );
+        update_channel_buttons(&initial_testing, &initial_sid, &state);
+        initial_refresh.set_sensitive(true);
+    });
 
     let t_title = status_title.clone();
     let t_subtitle = status_subtitle.clone();
@@ -385,7 +578,19 @@ fn build_ui(app: &adw::Application) {
     let t_window = window.clone();
     let t_testing = testing_button.clone();
     let t_sid = sid_button.clone();
-    testing_button.connect_clicked(move |_| switch_channel(&t_window, "testing", &t_title, &t_subtitle, &t_marker, &t_badge, &t_detail, &t_testing, &t_sid));
+    testing_button.connect_clicked(move |_| {
+        switch_channel(
+            &t_window,
+            "testing",
+            &t_title,
+            &t_subtitle,
+            &t_marker,
+            &t_badge,
+            &t_detail,
+            &t_testing,
+            &t_sid,
+        )
+    });
 
     let s_title = status_title.clone();
     let s_subtitle = status_subtitle.clone();
@@ -395,7 +600,19 @@ fn build_ui(app: &adw::Application) {
     let s_window = window.clone();
     let s_testing = testing_button.clone();
     let s_sid = sid_button.clone();
-    sid_button.connect_clicked(move |_| switch_channel(&s_window, "sid", &s_title, &s_subtitle, &s_marker, &s_badge, &s_detail, &s_testing, &s_sid));
+    sid_button.connect_clicked(move |_| {
+        switch_channel(
+            &s_window,
+            "sid",
+            &s_title,
+            &s_subtitle,
+            &s_marker,
+            &s_badge,
+            &s_detail,
+            &s_testing,
+            &s_sid,
+        )
+    });
 
     let r_title = status_title.clone();
     let r_subtitle = status_subtitle.clone();
@@ -403,10 +620,23 @@ fn build_ui(app: &adw::Application) {
     let r_badge = status_badge.clone();
     let r_testing = testing_button.clone();
     let r_sid = sid_button.clone();
-    refresh.connect_clicked(move |_| {
-        let current = backend_status();
-        update_status(&r_title, &r_subtitle, &r_marker, &r_badge, &current);
-        update_channel_buttons(&r_testing, &r_sid, &current);
+    refresh.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        r_testing.set_sensitive(false);
+        r_sid.set_sensitive(false);
+
+        let title = r_title.clone();
+        let subtitle = r_subtitle.clone();
+        let marker = r_marker.clone();
+        let badge = r_badge.clone();
+        let testing = r_testing.clone();
+        let sid = r_sid.clone();
+        let refresh_button = button.clone();
+        backend_status_async(move |current| {
+            update_status(&title, &subtitle, &marker, &badge, &current);
+            update_channel_buttons(&testing, &sid, &current);
+            refresh_button.set_sensitive(true);
+        });
     });
 
     let scroll = gtk::ScrolledWindow::builder()
@@ -425,4 +655,34 @@ fn main() {
         .build();
     app.connect_activate(build_ui);
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_status_argv_includes_status_subcommand() {
+        let backend = PathBuf::from("/usr/lib/debian-channel-switcher/dcs-backend");
+        let argv = backend_status_argv(&backend);
+
+        assert_eq!(argv[0], backend.as_os_str());
+        assert_eq!(argv[1], OsStr::new("status"));
+    }
+
+    #[test]
+    fn locale_selection_respects_lc_all_precedence() {
+        assert!(!locale_is_pt_br(
+            Some("en_US.UTF-8"),
+            Some("pt_BR.UTF-8"),
+            Some("pt_BR.UTF-8")
+        ));
+        assert!(locale_is_pt_br(
+            None,
+            Some("pt_BR.UTF-8"),
+            Some("en_US.UTF-8")
+        ));
+        assert!(locale_is_pt_br(None, None, Some("pt_BR.UTF-8")));
+        assert!(!locale_is_pt_br(None, None, Some("pt_BRrazil.UTF-8")));
+    }
 }

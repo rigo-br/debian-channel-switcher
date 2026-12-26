@@ -1,6 +1,6 @@
 [package]
 name = "debian-channel-switcher"
-version = "26.3.5"
+version = "27.4.3"
 edition = "2021"
 description = "Switch Debian between Testing and Sid"
 license = "GPL-3.0-or-later"

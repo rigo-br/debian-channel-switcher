@@ -1,4 +1,4 @@
-# Debian Channel Switcher 26.3.5
+# Debian Channel Switcher 27.4.3
 
 GTK4/libadwaita utility to inspect and switch Debian between Testing and Sid.
 
@@ -13,21 +13,27 @@ GTK4/libadwaita utility to inspect and switch Debian between Testing and Sid.
 ## Safety
 - Supports Debian only (`ID=debian`).
 - Detects enabled official Debian sources in `/etc/apt/sources.list`, `*.list` and Deb822 `*.sources`.
+- Recognizes exact canonical Debian archive endpoints through an explicit host/path allowlist. Regional and other non-canonical mirrors are accepted only when their cached `InRelease` verifies against `/usr/share/keyrings/debian-archive-keyring.gpg` and declares `Origin: Debian` with a URI-appropriate label: `Debian` for the primary archive or `Debian-Security` for the security archive. Every channel-change transaction performs this additional local signature check for non-canonical mirrors before writing any file; canonical Debian endpoints remain subject to APT signature verification during normal repository updates.
 - Ignores cached Release metadata for unrelated codenames; a codename is accepted as Testing only when matching installed-codename metadata explicitly reports `Suite: testing`.
 - Disables unusable `deb cdrom:` / `deb-src cdrom:` entries in `.list` files and `cdrom://` stanzas in Deb822 `.sources`, preserving their original definitions and including changed files in the backup.
 - Preserves third-party repositories.
 - Backs up modified source files under `/var/backups/debian-channel-switcher/<timestamp>/`.
 - Refuses to modify a Deb822 stanza that combines Testing/Sid with unrelated suites.
-- Uses the rolling `testing` alias; Testing and Sid do not use a separate Debian Security repository.
+- Uses the rolling `testing` alias. Testing security sources are mapped to `testing-security`; Sid security sources are disabled because Sid has no separate security suite.
 - Does not run `apt update`, `apt full-upgrade`, or downgrade packages automatically.
 - Does not disable APT signature verification.
 - Switching back from Sid to Testing changes repository configuration only; it does not downgrade installed packages.
 
 ## Build on Debian
 
+Format the Rust sources after editing, then build the package:
+
 ```bash
+cargo fmt --all
 bash scripts/build-deb.sh
 ```
+
+The build script checks formatting with `cargo fmt --all -- --check` and refuses to package the application if formatting, tests, or compilation fail.
 
 The final `.deb` is always written to the literal `$HOME/Downloads` directory. Cargo uses a shared cache at `~/.cache/debian-channel-switcher/cargo-target` by default, so dependencies are reused across extracted releases. Override it with `CARGO_TARGET_DIR` if needed.
 
@@ -39,22 +45,22 @@ published GitHub source archive whenever possible.
 
 The script:
 - Generates `Cargo.lock` only when it is absent, then uses `--locked` for tests and compilation.
-- Runs backend regression tests before compiling the release binaries.
+- Runs regression tests for all Cargo targets, including the GTK frontend, before compiling the release binaries.
 - Checks build dependencies and asks before installing missing packages.
 - Builds for the host architecture instead of assuming amd64.
-- Declares the direct GTK4 and libadwaita runtime packages; their Debian dependencies provide the transitive libraries.
+- Declares GTK4, libadwaita, `gpgv`, and `debian-archive-keyring` as runtime dependencies; GTK and libadwaita packages provide their transitive libraries.
 - Validates the resulting package before moving it into the user's Downloads folder.
 
 Output:
 
 ```text
-~/Downloads/debian-channel-switcher_26.3.5_<architecture>.deb
+~/Downloads/debian-channel-switcher_27.4.3_<architecture>.deb
 ```
 
 Install:
 
 ```bash
-sudo apt install ~/Downloads/debian-channel-switcher_26.3.5_*.deb
+sudo apt install ~/Downloads/debian-channel-switcher_27.4.3_*.deb
 ```
 
 After switching channels, run `sudo apt update` manually and review proposed package changes before upgrading.
@@ -199,3 +205,71 @@ The backend has regression tests for Deb822 field preservation, CRLF input, one-
 - Synchronize the application, Cargo package, build script, README, and Debian package metadata at 26.3.5.
 - Keep the Testing/Sid feature set unchanged.
 - Keep Cargo.lock generation explicit and one-time; retain and publish the generated lockfile for reproducible subsequent builds.
+
+
+## 26.3.6 regional mirror detection
+
+- Detect Debian archive mirrors from the cached APT `InRelease` metadata instead of relying only on `deb.debian.org` and `ftp.debian.org` hostnames.
+- Match the metadata file generated for the exact configured URI and suite before identifying the active Testing codename.
+- Require `Origin: Debian` and `Label: Debian` before treating an unlisted mirror as a managed Debian archive source.
+- Add regression tests for regional mirror URI mapping and Release metadata parsing.
+
+APT remains responsible for validating repository signatures when it downloads metadata. Run `sudo apt update` before using channel detection so the cache reflects the currently configured sources.
+
+
+## 27.3.7 security and migration fixes
+
+- Verify regional mirror `InRelease` signatures against the Debian archive keyring with `gpgv`; do not accept `Origin` and `Label` alone. The explicit Debian keyring is the only keyring used for this check.
+- Validate the exact configured URI + suite pair before switching, so stale metadata from another suite or mirror cannot satisfy the preflight.
+- Match each cached Testing Release to the exact source URI and suite; keep third-party repositories out of the candidate set.
+- Preserve the `*-updates` pocket when rewriting one-line `.list` sources, and map it to the main Sid suite when switching to Sid.
+- Validate the previous suite before migrating a managed legacy `.list` entry; refuse unknown or stable suites rather than silently changing release tracks.
+- Require exact URI and suite identity, matching acquisition/security options, and compatible component/type coverage before reusing a Deb822 stanza.
+- Preserve user-disabled Deb822 sources during migration and append migrated stanzas with valid Deb822 separation.
+- Run privileged channel changes asynchronously and add regression coverage for signature validation, migration identity and disabled-source preservation.
+
+## 27.3.8 responsiveness and URI detection fixes
+
+- Run backend status checks asynchronously, including startup and manual refresh.
+- Restrict canonical Debian endpoint detection to HTTP/HTTPS and plain authorities.
+- Match APT URI-to-filename rules for ports, credentials, IPv6 and reserved path characters, respecting `.list` and Deb822 decoding differences.
+- Reject unsupported URI schemes and ambiguous query/fragment source URIs.
+
+## 27.3.9 GUI status invocation fix
+
+- Restore the required `status` subcommand when the GTK frontend launches `dcs-backend` asynchronously.
+- Centralize status argv construction and add a regression test for the executable/subcommand pair.
+- Run regression tests for all Cargo targets during package builds.
+
+## 27.4.0 source migration, deduplication and release validation
+
+- Fix GTK asynchronous callback ownership by cloning widgets before nested `move` callbacks.
+- Accept the official signed Debian security Release identity (`Origin: Debian`, `Label: Debian-Security`) only for security archive URIs.
+- Consolidate equivalent active official Deb822 sources after mapping suites, preventing separate Testing main and updates stanzas from becoming duplicate Sid sources.
+- Preserve Testing updates-pocket semantics with reversible markers, merge administrator comments and leave manually disabled or third-party sources untouched.
+- Capture the verified Testing codename once per switch and pass it explicitly to Deb822, one-line and legacy migration helpers, keeping the tests independent of the machine's current APT channel.
+- Restrict deduplication to sources already verified as official in the current transaction, and normalize set-valued Deb822 fields when comparing identities.
+- Respect `LC_ALL`, `LC_MESSAGES` and `LANG` precedence when selecting the interface language.
+- Run `cargo fmt --check` and `cargo test --locked --all-targets` in both the standalone build script and Debian packaging rules.
+
+
+## 27.4.1 source formatting release
+
+- Ship `src/backend.rs` and `src/main.rs` formatted with rustfmt. This fixes the
+  clean-source build failure where `cargo fmt --all -- --check` stopped the
+  package generator before tests or compilation.
+- Keep the strict formatting check in both build paths.
+- No runtime behavior or APT source migration logic changed in this release.
+
+
+## 27.4.2 GTK channel action button contrast
+
+- Remove the `suggested-action` style from the custom channel card buttons. In light themes, combining that style with the `card` class caused the enabled button's icon and label (for example, “Usar Sid” while Testing is active) to become invisible.
+- Keep the existing state logic: only the valid target channel is enabled, and both targets remain available for a recoverable mixed configuration.
+
+
+## 27.4.3 canonical Debian security source validation
+
+- Skip the redundant application-level cached `InRelease` signature check for exact canonical Debian archive endpoints already covered by the explicit host/path allowlist, including `security.debian.org/debian-security`.
+- Continue requiring locally verified Debian signatures and URI-appropriate `Origin`/`Label` metadata for regional and other non-canonical mirrors.
+- Keep APT signature verification enabled; this change does not bypass APT's own authentication when repository metadata is updated.

@@ -21,16 +21,16 @@ trap on_exit EXIT
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-VERSION="26.3.5"
+VERSION="27.4.3"
 PACKAGE="debian-channel-switcher"
 ARCH="$(dpkg --print-architecture)"
-BUILD_DEPS=(build-essential cargo rustc pkg-config libgtk-4-dev libadwaita-1-dev dpkg-dev)
+BUILD_DEPS=(build-essential cargo rustc rustfmt pkg-config libgtk-4-dev libadwaita-1-dev dpkg-dev)
 
 missing=()
-for cmd in cargo rustc pkg-config dpkg-deb; do
+for cmd in cargo rustc rustfmt pkg-config dpkg-deb; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
-for pkg in libgtk-4-dev libadwaita-1-dev; do
+for pkg in build-essential dpkg-dev rustfmt libgtk-4-dev libadwaita-1-dev; do
     dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
 done
 
@@ -64,8 +64,10 @@ fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/debian-channel-switcher/cargo-target}"
 mkdir -p "$CARGO_TARGET_DIR"
 echo "==> Cache Cargo: $CARGO_TARGET_DIR"
-echo "==> Executando testes de regressão do backend"
-cargo test --locked --bin dcs-backend
+echo "==> Verificando formatação Rust"
+cargo fmt --all -- --check
+echo "==> Executando testes de regressão de todos os targets"
+cargo test --locked --all-targets
 echo "==> Compilando ${PACKAGE} ${VERSION} (${ARCH})"
 cargo build --release --locked
 
@@ -101,7 +103,7 @@ install -m 0644 data/org.rigobr.DebianChannelSwitcher.policy "$ROOT/usr/share/po
 
 # GTK4 and libadwaita are the direct GUI runtime dependencies.
 # Their Debian packages pull their own transitive shared-library dependencies.
-SHLIBS="libgtk-4-1, libadwaita-1-0"
+SHLIBS="libgtk-4-1, libadwaita-1-0, gpgv, debian-archive-keyring"
 
 cat > "$ROOT/DEBIAN/control" <<EOF
 Package: $PACKAGE

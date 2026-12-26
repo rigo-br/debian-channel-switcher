@@ -1,3 +1,104 @@
+debian-channel-switcher (27.4.3) unstable; urgency=medium
+
+  * Avoid rejecting the canonical Debian security endpoint because of a
+    redundant application-level cached InRelease check. Exact canonical
+    host/path endpoints are already explicit trust anchors; APT retains its
+    normal archive signature verification.
+  * Continue requiring locally verified InRelease metadata for regional and
+    other non-canonical mirrors.
+  * Add regression tests for canonical endpoints and regional mirrors.
+  * Synchronize Cargo, frontend, README and standalone build script at 27.4.3.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 20:59:00 -0300
+
+debian-channel-switcher (27.4.2) unstable; urgency=medium
+
+  * Fix invisible icon and label on the enabled channel card in light GTK themes
+    by avoiding the conflicting suggested-action style on custom card buttons.
+  * Preserve channel button sensitivity rules for Testing, Sid and mixed states.
+  * Synchronize Cargo, frontend, README and standalone build script at 27.4.2.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 20:28:00 -0300
+
+debian-channel-switcher (27.4.1) unstable; urgency=medium
+
+  * Ship the Rust sources already formatted with rustfmt so a clean extraction
+    passes the build script's required `cargo fmt --all -- --check` step.
+  * Keep the formatting check enabled in the standalone build script and Debian
+    packaging rules; no channel-switching behavior or APT rewrite logic changed.
+  * Synchronize Cargo, frontend, README, build script and Debian metadata at
+    27.4.1.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 20:36:34 -0300
+
+debian-channel-switcher (27.4.0) unstable; urgency=medium
+
+  * Continue the established version sequence: 27.3.9 is followed by 27.4.0.
+  * Fix GTK asynchronous callback ownership by cloning widgets before nested
+    move callbacks, and retain the required dcs-backend status subcommand.
+  * Run rustfmt validation and regression tests for all Cargo targets in both
+    the standalone build script and Debian packaging rules.
+  * Accept the signed Debian security archive identity (Origin: Debian,
+    Label: Debian-Security) only for security archive URIs.
+  * Consolidate equivalent active Deb822 sources after suite mapping so
+    separate Testing main and updates stanzas do not become duplicate Sid
+    sources; preserve reversible updates-pocket markers and administrator
+    comments while leaving manually disabled and third-party stanzas untouched.
+  * Capture the verified Testing codename once per transaction and pass it
+    explicitly to Deb822 rewriting, one-line rewriting and legacy migration.
+  * Make Deb822 deduplication operate only on stanzas already verified as
+    official during the transaction, avoiding repeated cache/signature lookups.
+  * Normalize set-valued Deb822 fields when comparing source identities and
+    add regression coverage for duplicate Sid stanzas, disabled sources,
+    updates restoration and identity normalization.
+  * Respect locale precedence (LC_ALL, LC_MESSAGES, LANG) when selecting the
+    interface language.
+  * Synchronize Cargo, frontend, README, build scripts and Debian metadata at
+    27.4.0.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 23:11:20 +0000
+
+debian-channel-switcher (27.3.9) unstable; urgency=medium
+
+  * Fix the asynchronous GTK status query by passing the required backend "status" subcommand.
+  * Add a regression test for the frontend backend-status argv.
+  * Run Cargo tests for all targets during package builds.
+  * Synchronize application, Cargo, README, build script, and package metadata at 27.3.9.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 19:08:00 -0300
+
+debian-channel-switcher (27.3.8) unstable; urgency=medium
+
+  * Run backend status probes asynchronously so cached mirror verification never blocks the GTK main loop.
+  * Restrict archive URI parsing and canonical endpoint classification to explicit HTTP/HTTPS authorities.
+  * Match APT's URItoFileName escaping and authority handling for cached InRelease lookup, including ports, credentials, IPv6 and source-format-specific percent decoding.
+  * Add regression tests for URI schemes, URI cache filename mapping, and ambiguous query/fragment sources.
+  * Keep source rewriting, migration, signature verification, and package versions synchronized at 27.3.8.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 21:48:32 +0000
+
+debian-channel-switcher (27.3.7) unstable; urgency=medium
+
+  * Verify regional Debian mirror InRelease signatures against the dedicated Debian archive keyring using supported gpgv arguments.
+  * Validate every active official URI and suite pair before changing APT source files; match Testing metadata to the same URI and suite.
+  * Preserve updates-pocket semantics in one-line source rewriting and legacy migration.
+  * Validate legacy suites and compare Deb822 acquisition/security options before reusing an existing stanza.
+  * Preserve administrator-disabled sources and append migrated stanzas with valid Deb822 separation.
+  * Run privileged channel changes asynchronously to keep the GTK UI responsive.
+  * Declare gpgv and debian-archive-keyring as runtime dependencies.
+  * Add regression tests for signature rejection, migration identity, option preservation, and suite mapping.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 18:25:00 -0300
+
+debian-channel-switcher (26.3.6) unstable; urgency=medium
+
+  * Detect Debian archive mirrors using cached APT InRelease metadata rather than a fixed hostname allowlist.
+  * Match Testing metadata against the exact configured mirror URI and suite.
+  * Preserve third-party source protection by requiring Debian archive Origin and Label metadata.
+  * Add regression tests for regional mirror URI mapping and Release field parsing.
+
+ -- Rigo <rigo@localhost>  Fri, 25 Dec 2026 18:00:00 -0300
+
 debian-channel-switcher (26.3.5) unstable; urgency=medium
 
   * Synchronize application and Debian package release metadata at 26.3.5.

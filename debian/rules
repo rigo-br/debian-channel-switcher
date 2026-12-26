@@ -6,7 +6,8 @@ export CARGO_HOME = $(CURDIR)/debian/cargo-home
 
 override_dh_auto_test:
 	if [ ! -s Cargo.lock ]; then cargo generate-lockfile; fi
-	cargo test --locked --bin dcs-backend
+	cargo fmt --all -- --check
+	cargo test --locked --all-targets
 
 override_dh_auto_build:
 	cargo build --release --locked
