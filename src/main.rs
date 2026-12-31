@@ -1,8 +1,10 @@
 use adw::prelude::*;
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::rc::Rc;
 
-const VERSION: &str = "27.4.3";
+const VERSION: &str = "27.6.0";
 const INSTALLED_BACKEND: &str = "/usr/lib/debian-channel-switcher/dcs-backend";
 
 fn backend_status_argv(backend: &std::path::Path) -> [&OsStr; 2] {
@@ -82,6 +84,91 @@ where
         };
         callback(state);
     });
+}
+
+fn backend_mirror_test_async<F>(callback: F)
+where
+    F: FnOnce(Result<String, String>) + 'static,
+{
+    let backend = backend_path();
+    let argv = [backend.as_os_str(), OsStr::new("mirror-test")];
+    let child = match gio::Subprocess::newv(
+        &argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+    ) {
+        Ok(child) => child,
+        Err(error) => {
+            callback(Err(format!("Could not start mirror discovery: {error}")));
+            return;
+        }
+    };
+
+    let completed_child = child.clone();
+    child.communicate_utf8_async(None, None::<&gio::Cancellable>, move |result| {
+        let outcome = match result {
+            Ok((stdout, _stderr)) if completed_child.is_successful() => stdout
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "Mirror discovery returned no results.".to_string()),
+            Ok((stdout, stderr)) => {
+                let message = stderr
+                    .or(stdout)
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "Mirror discovery failed.".to_string());
+                Err(message)
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        callback(outcome);
+    });
+}
+
+fn parse_best_mirror(output: &str) -> Result<(String, f64, f64, Vec<String>, bool), String> {
+    let current_line = output
+        .lines()
+        .find(|line| line.starts_with("CURRENT\t") || *line == "CURRENT")
+        .ok_or_else(|| "The backend did not report the currently configured mirror.".to_string())?;
+    let current = current_line
+        .split('\t')
+        .skip(1)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let already_best = output
+        .lines()
+        .find_map(|line| line.strip_prefix("SAME\t"))
+        .map(|value| value == "true")
+        .ok_or_else(|| {
+            "The backend did not report whether the current mirror is already best.".to_string()
+        })?;
+
+    let first = output
+        .lines()
+        .find(|line| {
+            !line.trim().is_empty()
+                && !line.starts_with("CURRENT\t")
+                && *line != "CURRENT"
+                && !line.starts_with("SAME\t")
+        })
+        .ok_or_else(|| "No Debian mirror passed the tests.".to_string())?;
+    let mut fields = first.split('\t');
+    let url = fields
+        .next()
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .ok_or_else(|| "The mirror result has an invalid URL.".to_string())?
+        .to_string();
+    let speed = fields
+        .next()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| "The mirror result has an invalid speed.".to_string())?;
+    let latency = fields
+        .next()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .ok_or_else(|| "The mirror result has invalid latency.".to_string())?;
+    Ok((url, speed, latency, current, already_best))
 }
 
 fn status_text(state: &str) -> (&'static str, &'static str, &'static str) {
@@ -198,15 +285,15 @@ fn update_status(
 fn update_channel_buttons(testing: &gtk::Button, sid: &gtk::Button, state: &str) {
     // A mixed configuration is recoverable: both destinations are offered.
     // Unknown or unsupported configurations remain blocked.
+    for (button, channel) in [(testing, "testing"), (sid, "sid")] {
+        button.set_label(if state == channel {
+            tr("Em uso", "In use")
+        } else {
+            tr("Usar", "Use")
+        });
+    }
     testing.set_sensitive(state == "sid" || state == "mixed");
     sid.set_sensitive(state == "testing" || state == "mixed");
-
-    // These buttons use a custom `card` child layout. Combining `card` with
-    // Adwaita's `suggested-action` can make the child label/icon inherit a
-    // foreground color with insufficient contrast in light themes. Sensitivity
-    // already identifies the available action, so keep the card styling neutral.
-    testing.remove_css_class("suggested-action");
-    sid.remove_css_class("suggested-action");
 }
 
 fn switch_channel(
@@ -356,197 +443,404 @@ fn build_ui(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Debian Channel Switcher")
-        .default_width(820)
+        .default_width(720)
         .default_height(760)
-        .width_request(520)
+        .width_request(360)
+        .height_request(400)
         .build();
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-
-    // Native application header: keep the application name visible in the window.
     let header = adw::HeaderBar::new();
-    let header_title = gtk::Label::new(Some("Debian Channel Switcher"));
-    header_title.add_css_class("heading");
-    header.set_title_widget(Some(&header_title));
-    root.append(&header);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    content.set_halign(gtk::Align::Fill);
-    content.set_valign(gtk::Align::Start);
-    content.set_hexpand(true);
-    content.set_margin_top(26);
-    content.set_margin_bottom(28);
-    content.set_margin_start(32);
-    content.set_margin_end(32);
-
-    // Page heading
-    let hero = gtk::Box::new(gtk::Orientation::Vertical, 5);
-    let heading = gtk::Label::new(Some(tr("Canais do Debian", "Debian channels")));
-    heading.set_xalign(0.0);
-    heading.add_css_class("title-1");
-    let intro = gtk::Label::new(Some(tr(
-        "Escolha entre Testing e Sid e gerencie a origem das atualizações do sistema.",
-        "Choose between Testing and Sid to manage your system's update source.",
+    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some(tr(
+        "Atualizar estado dos repositórios",
+        "Refresh repository status",
     )));
-    intro.set_xalign(0.0);
-    intro.set_wrap(true);
-    intro.add_css_class("dim-label");
-    hero.append(&heading);
-    hero.append(&intro);
-    content.append(&hero);
+    header.pack_start(&refresh);
+    let about = gtk::Button::from_icon_name("help-about-symbolic");
+    about.set_tooltip_text(Some(tr("Sobre", "About")));
+    let about_parent = window.clone();
+    about.connect_clicked(move |_| {
+        adw::AboutDialog::builder()
+            .application_name("Debian Channel Switcher")
+            .application_icon("debian-channel-switcher")
+            .developer_name("Rigo")
+            .version(VERSION)
+            .website("https://github.com/rigo-br/debian-channel-switcher")
+            .license_type(gtk::License::Gpl30)
+            .build()
+            .present(Some(&about_parent));
+    });
+    header.pack_end(&about);
 
-    // Current channel card. A text marker avoids broken icon-theme emblems.
-    let status_card = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    status_card.add_css_class("card");
-    status_card.set_margin_top(14);
-    status_card.set_margin_bottom(8);
-    status_card.set_hexpand(true);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
 
+    // Current channel, shown as the focal point of the page.
+    let hero = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let marker = gtk::Label::new(Some("●"));
     marker.add_css_class("title-1");
-    marker.add_css_class("success");
-    marker.set_valign(gtk::Align::Center);
-    marker.set_margin_start(20);
-
-    let status_text_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    status_text_box.set_hexpand(true);
-    status_text_box.set_valign(gtk::Align::Center);
-    status_text_box.set_margin_top(20);
-    status_text_box.set_margin_bottom(20);
-
-    let caption = gtk::Label::new(Some(tr("CANAL DETECTADO", "DETECTED CHANNEL")));
-    caption.set_xalign(0.0);
-    caption.add_css_class("caption");
-    caption.add_css_class("dim-label");
-
+    marker.add_css_class("dim-label");
     let status_title = gtk::Label::new(Some(tr("Consultando…", "Checking…")));
-    status_title.set_xalign(0.0);
+    status_title.add_css_class("title-1");
     status_title.set_wrap(true);
-    status_title.add_css_class("title-2");
-
-    let status_subtitle = gtk::Label::new(Some(""));
-    status_subtitle.set_xalign(0.0);
+    status_title.set_justify(gtk::Justification::Center);
+    let status_badge = gtk::Label::new(Some(tr("VERIFICANDO", "CHECKING")));
+    status_badge.add_css_class("caption-heading");
+    status_badge.add_css_class("dim-label");
+    let status_subtitle = gtk::Label::new(Some(tr("Lendo as fontes APT…", "Reading APT sources…")));
     status_subtitle.set_wrap(true);
+    status_subtitle.set_justify(gtk::Justification::Center);
     status_subtitle.set_selectable(true);
+    status_subtitle.set_focusable(false);
+    status_subtitle.set_max_width_chars(60);
     status_subtitle.add_css_class("dim-label");
+    hero.append(&marker);
+    hero.append(&status_title);
+    hero.append(&status_badge);
+    hero.append(&status_subtitle);
+    content.append(&hero);
 
-    status_text_box.append(&caption);
-    status_text_box.append(&status_title);
-    status_text_box.append(&status_subtitle);
-
-    let status_badge = gtk::Label::new(Some(tr("ATIVO", "ACTIVE")));
-    status_badge.add_css_class("success");
-    status_badge.add_css_class("pill");
-    status_badge.add_css_class("caption");
-    status_badge.set_valign(gtk::Align::Start);
-    status_badge.set_margin_top(22);
-    status_badge.set_margin_end(20);
-
-    status_card.append(&marker);
-    status_card.append(&status_text_box);
-    status_card.append(&status_badge);
-    content.append(&status_card);
-
-    // Channel selection
-    let actions_heading = gtk::Label::new(Some(tr("Mudar canal", "Change channel")));
-    actions_heading.set_xalign(0.0);
-    actions_heading.add_css_class("title-2");
-    content.append(&actions_heading);
-
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-    actions.set_homogeneous(true);
-
-    let testing_button = gtk::Button::new();
-    testing_button.add_css_class("card");
-    testing_button.set_hexpand(true);
-    testing_button.set_height_request(76);
-    let testing_content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    testing_content.set_halign(gtk::Align::Center);
-    let testing_icon = gtk::Image::from_icon_name("software-update-available-symbolic");
-    testing_icon.set_pixel_size(22);
-    let testing_label = gtk::Label::new(Some(tr("Usar Testing", "Switch to Testing")));
-    testing_label.add_css_class("heading");
-    testing_content.append(&testing_icon);
-    testing_content.append(&testing_label);
-    testing_button.set_child(Some(&testing_content));
-
-    let sid_button = gtk::Button::new();
-    sid_button.add_css_class("card");
-    sid_button.set_hexpand(true);
-    sid_button.set_height_request(76);
-    let sid_content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    sid_content.set_halign(gtk::Align::Center);
-    let sid_icon = gtk::Image::from_icon_name("applications-system-symbolic");
-    sid_icon.set_pixel_size(22);
-    let sid_label = gtk::Label::new(Some(tr("Usar Sid", "Switch to Sid")));
-    sid_label.add_css_class("heading");
-    sid_content.append(&sid_icon);
-    sid_content.append(&sid_label);
-    sid_button.set_child(Some(&sid_content));
-
-    // The primary action is the alternative to the currently detected channel.
-    actions.append(&testing_button);
-    actions.append(&sid_button);
-    content.append(&actions);
-
+    // Channel selection.
+    let channels = adw::PreferencesGroup::new();
+    channels.set_title(tr("Canal de atualização", "Update channel"));
+    let channel_row = |title: &str, subtitle: &str| {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .build();
+        let button = gtk::Button::with_label(tr("Usar", "Use"));
+        button.set_valign(gtk::Align::Center);
+        button.set_width_request(92);
+        row.add_suffix(&button);
+        row.set_activatable_widget(Some(&button));
+        channels.add(&row);
+        button
+    };
+    let testing_button = channel_row(
+        "Testing",
+        tr(
+            "Próxima versão estável do Debian",
+            "Future stable Debian release",
+        ),
+    );
+    let sid_button = channel_row(
+        "Sid (unstable)",
+        tr(
+            "Ramo de desenvolvimento contínuo",
+            "Continuously changing development branch",
+        ),
+    );
     let action_detail = gtk::Label::new(Some(tr(
-        "A troca exige autenticação administrativa. Esta operação altera apenas as fontes APT; não instala, remove nem rebaixa pacotes.",
-        "Switching requires administrator authentication. This operation changes APT sources only; it does not install, remove, or downgrade packages."
+        "A troca pede senha de administrador e altera só as fontes APT. Não instala, remove nem rebaixa pacotes.",
+        "Switching asks for administrator authentication and changes APT sources only. No packages are installed, removed or downgraded.",
     )));
     action_detail.set_xalign(0.0);
     action_detail.set_wrap(true);
+    action_detail.set_margin_top(10);
+    action_detail.add_css_class("caption");
     action_detail.add_css_class("dim-label");
-    content.append(&action_detail);
+    channels.add(&action_detail);
+    content.append(&channels);
 
-    // Safety information
-    let safety = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    safety.add_css_class("card");
-    safety.set_spacing(8);
-    safety.set_margin_top(16);
-    safety.set_margin_bottom(16);
-    safety.set_margin_start(16);
-    safety.set_margin_end(16);
-
-    let safety_header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let safety_icon = gtk::Image::from_icon_name("security-high-symbolic");
-    safety_icon.set_pixel_size(18);
-    let safety_title =
-        gtk::Label::new(Some(tr("Informações importantes", "Important information")));
-    safety_title.set_xalign(0.0);
-    safety_title.add_css_class("heading");
-    safety_header.append(&safety_icon);
-    safety_header.append(&safety_title);
-
-    let safety_text = gtk::Label::new(Some(tr(
-        "• Fontes de terceiros são preservadas.\n• A verificação de assinaturas APT continua ativa.\n• A troca não faz downgrade de pacotes.\n• Depois da troca, execute: sudo apt update.",
-        "• Third-party sources are preserved.\n• APT signature verification remains enabled.\n• Switching does not downgrade packages.\n• After switching, run: sudo apt update."
+    // Mirror discovery.
+    let mirrors = adw::PreferencesGroup::new();
+    mirrors.set_title(tr("Mirror Debian", "Debian mirror"));
+    mirrors.set_description(Some(tr(
+        "Testa servidores oficiais e verifica as assinaturas Debian.",
+        "Tests official servers and verifies Debian signatures.",
     )));
-    safety_text.set_xalign(0.0);
-    safety_text.set_wrap(true);
-    safety_text.add_css_class("dim-label");
-    safety.append(&safety_header);
-    safety.append(&safety_text);
+    let mirror_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    mirror_card.add_css_class("card");
+    let mirror_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    mirror_content.set_margin_top(16);
+    mirror_content.set_margin_bottom(16);
+    mirror_content.set_margin_start(16);
+    mirror_content.set_margin_end(16);
+    let mirror_status =
+        gtk::Label::new(Some(tr("Nenhum teste executado.", "No test has run yet.")));
+    mirror_status.set_xalign(0.0);
+    mirror_status.set_wrap(true);
+    mirror_status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    mirror_status.set_selectable(true);
+    let mirror_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    mirror_controls.set_halign(gtk::Align::End);
+    let spinner = gtk::Spinner::new();
+    let mirror_search = gtk::Button::with_label(tr("Procurar melhor mirror", "Find best mirror"));
+    let mirror_apply = gtk::Button::with_label(tr("Aplicar mirror", "Apply mirror"));
+    mirror_apply.add_css_class("suggested-action");
+    mirror_apply.set_sensitive(false);
+    // The search button is disabled only while a test or change is running.
+    let busy = spinner.clone();
+    mirror_search.connect_sensitive_notify(move |button| busy.set_spinning(!button.is_sensitive()));
+    mirror_controls.append(&spinner);
+    mirror_controls.append(&mirror_search);
+    mirror_controls.append(&mirror_apply);
+    mirror_content.append(&mirror_status);
+    mirror_content.append(&mirror_controls);
+    mirror_card.append(&mirror_content);
+    mirrors.add(&mirror_card);
+    content.append(&mirrors);
+
+    let best_mirror: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let search_status = mirror_status.clone();
+    let search_apply = mirror_apply.clone();
+    let search_button = mirror_search.clone();
+    let search_best = Rc::clone(&best_mirror);
+    mirror_search.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        search_apply.set_sensitive(false);
+        search_best.borrow_mut().take();
+        search_status.set_text(tr(
+            "Testando mirrors oficiais e verificando assinaturas Debian…",
+            "Testing official mirrors and verifying Debian signatures…",
+        ));
+
+        let status_after_test = search_status.clone();
+        let apply_after_test = search_apply.clone();
+        let button_after_test = search_button.clone();
+        let best_after_test = Rc::clone(&search_best);
+        backend_mirror_test_async(move |result| {
+            button_after_test.set_sensitive(true);
+            match result.and_then(|output| parse_best_mirror(&output)) {
+                Ok((url, speed, latency, current, already_best)) => {
+                    if current.is_empty() {
+                        best_after_test.borrow_mut().take();
+                        status_after_test.set_text(&format!(
+                            "{}\n{}: {}",
+                            tr(
+                                "Não foi possível identificar uma fonte oficial atual nas configurações APT. A aplicação foi desabilitada por segurança.",
+                                "Could not identify a current official archive source in APT configuration. Apply has been disabled for safety."
+                            ),
+                            tr("Melhor mirror medido", "Best measured mirror"),
+                            url
+                        ));
+                        apply_after_test.set_sensitive(false);
+                    } else if already_best {
+                        best_after_test.borrow_mut().take();
+                        status_after_test.set_text(&format!(
+                            "{}: {}\n{} · {:.2} MiB/s · {:.0} ms",
+                            tr(
+                                "Você já está usando este mirror",
+                                "You are already using this mirror"
+                            ),
+                            current.join(", "),
+                            tr("Melhor resultado medido", "Best measured result"),
+                            speed,
+                            latency
+                        ));
+                        apply_after_test.set_sensitive(false);
+                    } else {
+                        *best_after_test.borrow_mut() = Some(url.clone());
+                        status_after_test.set_text(&format!(
+                            "{}: {}\n{}: {} · {:.2} MiB/s · {:.0} ms",
+                            tr("Mirror atual", "Current mirror"),
+                            current.join(", "),
+                            tr("Melhor mirror verificado", "Best verified mirror"),
+                            url,
+                            speed,
+                            latency
+                        ));
+                        apply_after_test.set_sensitive(true);
+                    }
+                }
+                Err(error) => {
+                    status_after_test.set_text(&format!(
+                        "{}: {error}",
+                        tr(
+                            "Não foi possível encontrar um mirror",
+                            "Could not find a mirror"
+                        )
+                    ));
+                    apply_after_test.set_sensitive(false);
+                }
+            }
+        });
+    });
+
+    let apply_window = window.clone();
+    let apply_status = mirror_status.clone();
+    let apply_best = Rc::clone(&best_mirror);
+    let apply_search = mirror_search.clone();
+    mirror_apply.connect_clicked(move |button| {
+        let Some(mirror) = apply_best.borrow().clone() else {
+            return;
+        };
+        let dialog = gtk::MessageDialog::builder()
+            .transient_for(&apply_window)
+            .modal(true)
+            .message_type(gtk::MessageType::Warning)
+            .buttons(gtk::ButtonsType::OkCancel)
+            .text(tr("Aplicar o melhor mirror encontrado?", "Apply the best mirror found?"))
+            .secondary_text(format!(
+                "{}\n\n{}",
+                mirror,
+                tr(
+                    "Somente URIs oficiais do arquivo Debian serão alteradas. Repositórios de segurança e de terceiros serão preservados. Depois da alteração, execute sudo apt update.",
+                    "Only official Debian archive URIs will be changed. Security and third-party repositories will be preserved. After the change, run sudo apt update."
+                )
+            ))
+            .build();
+
+        let button_after_confirm = button.clone();
+        let status_after_confirm = apply_status.clone();
+        let search_after_confirm = apply_search.clone();
+        let mirror_for_command = mirror.clone();
+        dialog.connect_response(move |dialog, response| {
+            dialog.close();
+            if response != gtk::ResponseType::Ok {
+                return;
+            }
+            button_after_confirm.set_sensitive(false);
+            search_after_confirm.set_sensitive(false);
+            status_after_confirm.set_text(tr(
+                "Solicitando autorização e aplicando o mirror…",
+                "Requesting authorization and applying the mirror…",
+            ));
+
+            let backend = backend_path();
+            let argv = [
+                OsStr::new("/usr/bin/pkexec"),
+                backend.as_os_str(),
+                OsStr::new("set-mirror"),
+                OsStr::new(&mirror_for_command),
+            ];
+            let child = match gio::Subprocess::newv(
+                &argv,
+                gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+            ) {
+                Ok(child) => child,
+                Err(error) => {
+                    button_after_confirm.set_sensitive(true);
+                    search_after_confirm.set_sensitive(true);
+                    status_after_confirm.set_text(&format!(
+                        "{}: {error}",
+                        tr("Falha ao iniciar pkexec", "Could not start pkexec")
+                    ));
+                    return;
+                }
+            };
+
+            let completed_child = child.clone();
+            let status_for_result = status_after_confirm.clone();
+            let button_for_result = button_after_confirm.clone();
+            let search_for_result = search_after_confirm.clone();
+            let mirror_for_result = mirror_for_command.clone();
+            child.communicate_utf8_async(None, None::<&gio::Cancellable>, move |result| {
+                match result {
+                    Ok((stdout, stderr)) if completed_child.is_successful() => {
+                        let message = stdout
+                            .or(stderr)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        let already_configured = message.contains("already configured");
+                        let detail = if already_configured {
+                            tr(
+                                "Este mirror já está configurado. Nenhum arquivo foi alterado.",
+                                "This mirror is already configured. No files were changed.",
+                            )
+                        } else {
+                            tr(
+                                "Execute sudo apt update e atualize o estado do aplicativo.",
+                                "Run sudo apt update and refresh the application status.",
+                            )
+                        };
+                        status_for_result.set_text(&format!(
+                            "{}: {}. {}",
+                            if already_configured {
+                                tr("Mirror já configurado", "Mirror already configured")
+                            } else {
+                                tr("Mirror aplicado", "Mirror applied")
+                            },
+                            mirror_for_result,
+                            detail
+                        ));
+                        if !message.is_empty() {
+                            status_for_result.set_tooltip_text(Some(&message));
+                        }
+                        button_for_result.set_sensitive(false);
+                    }
+                    Ok((stdout, stderr)) => {
+                        let message = stderr
+                            .or(stdout)
+                            .map(|value| value.trim().to_string())
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or_else(|| {
+                                tr(
+                                    "Operação cancelada ou recusada.",
+                                    "Operation cancelled or denied.",
+                                )
+                                .to_string()
+                            });
+                        let message = if message.contains("apt update' first") {
+                            tr(
+                                "Execute sudo apt update primeiro e tente novamente. O mirror atual ainda não foi verificado localmente.",
+                                "Run sudo apt update first, then try again. The current mirror has not been verified locally yet.",
+                            )
+                            .to_string()
+                        } else {
+                            message
+                        };
+                        status_for_result.set_text(&format!(
+                            "{}: {message}",
+                            tr("Não foi possível aplicar o mirror", "Could not apply the mirror")
+                        ));
+                        button_for_result.set_sensitive(true);
+                    }
+                    Err(error) => {
+                        status_for_result.set_text(&format!(
+                            "{}: {error}",
+                            tr("Falha ao aplicar o mirror", "Failed to apply the mirror")
+                        ));
+                        button_for_result.set_sensitive(true);
+                    }
+                }
+                search_for_result.set_sensitive(true);
+            });
+        });
+        dialog.present();
+    });
+
+    let safety = adw::PreferencesGroup::new();
+    let safeguards = adw::ExpanderRow::builder()
+        .title(tr("Proteções", "Safety safeguards"))
+        .build();
+    safeguards.add_prefix(&gtk::Image::from_icon_name("security-high-symbolic"));
+    for text in [
+        tr(
+            "Repositórios de terceiros são preservados",
+            "Third-party repositories are preserved",
+        ),
+        tr(
+            "Assinaturas APT continuam verificadas",
+            "APT signatures remain verified",
+        ),
+        tr(
+            "Um backup é criado antes de cada alteração",
+            "A backup is created before every change",
+        ),
+        tr(
+            "Depois de alterar, execute sudo apt update",
+            "After a change, run sudo apt update",
+        ),
+    ] {
+        safeguards.add_row(&adw::ActionRow::builder().title(text).build());
+    }
+    safety.add(&safeguards);
     content.append(&safety);
 
-    // Footer
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    footer.add_css_class("toolbar");
-    let refresh = gtk::Button::with_label(tr("Atualizar estado", "Refresh status"));
-    refresh.set_icon_name("view-refresh-symbolic");
-    refresh.add_css_class("flat");
-    let credit = gtk::Label::new(Some(tr("Feito por Rigo", "Made by Rigo")));
-    credit.add_css_class("dim-label");
-    let version = gtk::Label::new(Some(&format!("v{VERSION}")));
-    version.add_css_class("dim-label");
-    version.set_hexpand(true);
-    version.set_xalign(1.0);
-    footer.append(&refresh);
-    footer.append(&credit);
-    footer.append(&version);
+    let footer = gtk::Label::new(Some(&format!(
+        "{} · v{VERSION}",
+        tr("Feito por Rigo", "Made by Rigo")
+    )));
+    footer.add_css_class("caption");
+    footer.add_css_class("dim-label");
     content.append(&footer);
 
-    status_title.set_text(tr("Consultando…", "Checking…"));
-    status_subtitle.set_text(tr("Lendo as fontes APT…", "Reading APT sources…"));
+    // Initial status check.
     testing_button.set_sensitive(false);
     sid_button.set_sensitive(false);
     refresh.set_sensitive(false);
@@ -570,6 +864,7 @@ fn build_ui(app: &adw::Application) {
         initial_refresh.set_sensitive(true);
     });
 
+    // Channel switching actions.
     let t_title = status_title.clone();
     let t_subtitle = status_subtitle.clone();
     let t_marker = marker.clone();
@@ -614,6 +909,7 @@ fn build_ui(app: &adw::Application) {
         )
     });
 
+    // Refresh action is in the header bar to keep the footer uncluttered.
     let r_title = status_title.clone();
     let r_subtitle = status_subtitle.clone();
     let r_marker = marker.clone();
@@ -639,16 +935,21 @@ fn build_ui(app: &adw::Application) {
         });
     });
 
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
+    let clamp = adw::Clamp::builder()
+        .maximum_size(600)
         .child(&content)
         .build();
-    root.append(&scroll);
-    window.set_content(Some(&root));
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&clamp)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&scroll));
+    window.set_content(Some(&toolbar));
     window.present();
 }
+
 fn main() {
     let app = adw::Application::builder()
         .application_id("org.rigobr.DebianChannelSwitcher")
@@ -660,6 +961,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_best_mirror_reports_current_mirror_and_noop_state() {
+        let output = concat!(
+            "CURRENT\thttp://ftp.br.debian.org/debian/\n",
+            "SAME\ttrue\n",
+            "http://ftp.br.debian.org/debian\t12.500\t18.0\t1048576\n",
+        );
+        let parsed = parse_best_mirror(output).unwrap();
+        assert_eq!(parsed.0, "http://ftp.br.debian.org/debian");
+        assert_eq!(parsed.1, 12.5);
+        assert_eq!(parsed.2, 18.0);
+        assert_eq!(
+            parsed.3,
+            vec!["http://ftp.br.debian.org/debian/".to_string()]
+        );
+        assert!(parsed.4);
+    }
+
+    #[test]
+    fn parse_best_mirror_rejects_missing_current_mirror_metadata() {
+        let output = "http://ftp.br.debian.org/debian\t12.500\t18.0\t1048576\n";
+        assert!(parse_best_mirror(output).is_err());
+    }
 
     #[test]
     fn backend_status_argv_includes_status_subcommand() {

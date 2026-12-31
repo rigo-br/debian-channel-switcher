@@ -21,16 +21,16 @@ trap on_exit EXIT
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-VERSION="27.4.3"
+VERSION="27.6.0"
 PACKAGE="debian-channel-switcher"
 ARCH="$(dpkg --print-architecture)"
-BUILD_DEPS=(build-essential cargo rustc rustfmt pkg-config libgtk-4-dev libadwaita-1-dev dpkg-dev)
+BUILD_DEPS=(build-essential cargo rustc rustfmt pkg-config libgtk-4-dev libadwaita-1-dev dpkg-dev curl)
 
 missing=()
 for cmd in cargo rustc rustfmt pkg-config dpkg-deb; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
-for pkg in build-essential dpkg-dev rustfmt libgtk-4-dev libadwaita-1-dev; do
+for pkg in build-essential dpkg-dev rustfmt libgtk-4-dev libadwaita-1-dev curl; do
     dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
 done
 
@@ -103,7 +103,7 @@ install -m 0644 data/org.rigobr.DebianChannelSwitcher.policy "$ROOT/usr/share/po
 
 # GTK4 and libadwaita are the direct GUI runtime dependencies.
 # Their Debian packages pull their own transitive shared-library dependencies.
-SHLIBS="libgtk-4-1, libadwaita-1-0, gpgv, debian-archive-keyring"
+SHLIBS="libgtk-4-1, libadwaita-1-0, curl, gpgv, debian-archive-keyring"
 
 cat > "$ROOT/DEBIAN/control" <<EOF
 Package: $PACKAGE
@@ -113,9 +113,9 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: Rigo <rigo@localhost>
 Depends: ${SHLIBS}, polkitd, pkexec, apt
-Description: Switch Debian between Testing and Sid
- GTK4/libadwaita utility to inspect and switch official Debian APT
- repositories between Testing and Sid while preserving third-party sources.
+Description: Manage Debian APT channels and mirrors
+ GTK4/libadwaita utility to inspect and switch Debian Testing/Sid channels,
+ discover signed mirrors, and preserve third-party repository sources.
 EOF
 
 chmod 0755 "$ROOT/DEBIAN"

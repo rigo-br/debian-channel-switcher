@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "debian-channel-switcher"
-version = "27.4.3"
+version = "27.6.0"
 dependencies = [
  "gio",
  "glib",

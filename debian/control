@@ -8,7 +8,7 @@ Rules-Requires-Root: no
 
 Package: debian-channel-switcher
 Architecture: any
-Depends: \${shlibs:Depends}, \${misc:Depends}, polkitd, pkexec, apt, gpgv, debian-archive-keyring
-Description: Switch Debian between Testing and Sid
- A GTK4/libadwaita utility to inspect and switch the official Debian
- APT repositories between Testing and Sid, preserving existing sources.
+Depends: \${shlibs:Depends}, \${misc:Depends}, polkitd, pkexec, apt, curl, gpgv, debian-archive-keyring
+Description: Manage Debian APT channels and mirrors
+ A GTK4/libadwaita utility to inspect and switch Debian Testing/Sid channels,
+ discover signed mirrors, and preserve third-party repository sources.

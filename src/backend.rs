@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "backend/mirrors.rs"]
+mod mirrors;
+
 const BACKUP_ROOT: &str = "/var/backups/debian-channel-switcher";
 const MARKER: &str = "# Disabled by Debian Channel Switcher (original preserved): ";
 const SECURITY_STANZA_MARKER: &str = "# DCS-managed-disabled-security-source";
@@ -16,24 +19,72 @@ const CDROM_STANZA_MARKER: &str = "# DCS-managed-disabled-cdrom-source";
 const GPGV: &str = "/usr/bin/gpgv";
 const DEBIAN_ARCHIVE_KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
 
-fn is_debian() -> bool {
-    let data = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    data.lines().any(|l| l.trim() == "ID=debian")
+fn is_debian() -> Result<bool, String> {
+    let data = fs::read_to_string("/etc/os-release")
+        .map_err(|error| format!("Cannot read /etc/os-release: {error}"))?;
+    Ok(data.lines().any(|line| line.trim() == "ID=debian"))
 }
 
-fn apt_files() -> Vec<PathBuf> {
-    let mut files = vec![PathBuf::from("/etc/apt/sources.list")];
-    if let Ok(entries) = fs::read_dir("/etc/apt/sources.list.d") {
-        let mut extra: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        extra.sort();
-        files.extend(extra.into_iter().filter(|p| {
-            matches!(
-                p.extension().and_then(|s| s.to_str()),
-                Some("list") | Some("sources")
-            )
-        }));
+fn apt_files() -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let main_list = PathBuf::from("/etc/apt/sources.list");
+    match fs::symlink_metadata(&main_list) {
+        Ok(link_metadata) => {
+            let metadata = if link_metadata.file_type().is_symlink() {
+                fs::metadata(&main_list).map_err(|error| {
+                    format!(
+                        "Cannot resolve APT source symlink {}: {error}",
+                        main_list.display()
+                    )
+                })?
+            } else {
+                link_metadata
+            };
+            if metadata.is_file() {
+                files.push(main_list);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", main_list.display())),
     }
-    files.into_iter().filter(|p| p.is_file()).collect()
+
+    let source_dir = PathBuf::from("/etc/apt/sources.list.d");
+    match fs::read_dir(&source_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    format!("Cannot enumerate {}: {error}", source_dir.display())
+                })?;
+                let path = entry.path();
+                if !matches!(
+                    path.extension().and_then(|value| value.to_str()),
+                    Some("list") | Some("sources")
+                ) {
+                    continue;
+                }
+                let link_metadata = fs::symlink_metadata(&path)
+                    .map_err(|error| format!("Cannot inspect {}: {error}", path.display()))?;
+                let metadata = if link_metadata.file_type().is_symlink() {
+                    fs::metadata(&path).map_err(|error| {
+                        format!(
+                            "Cannot resolve APT source symlink {}: {error}",
+                            path.display()
+                        )
+                    })?
+                } else {
+                    link_metadata
+                };
+                if metadata.is_file() {
+                    files.push(path);
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot read {}: {error}", source_dir.display())),
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 fn apt_list_prefix(uri: &str, legacy_list: bool) -> Option<String> {
@@ -372,22 +423,21 @@ fn archive_source_pairs_from_content(
     sources
 }
 
-fn configured_archive_sources() -> Vec<(String, String, bool)> {
+fn configured_archive_sources() -> Result<Vec<(String, String, bool)>, String> {
     let mut sources = Vec::new();
-    for path in apt_files() {
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let is_sources = path.extension().and_then(|s| s.to_str()) == Some("sources");
+    for path in apt_files()? {
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        let is_sources = path.extension().and_then(|value| value.to_str()) == Some("sources");
         sources.extend(archive_source_pairs_from_content(&text, is_sources));
     }
     sources.sort();
     sources.dedup();
-    sources
+    Ok(sources)
 }
 
 fn validate_official_source_signatures() -> Result<(), String> {
-    let sources = configured_archive_sources();
+    let sources = configured_archive_sources()?;
     if sources.is_empty() {
         return Err("No verifiable Debian archive source was found. Refresh APT metadata and check the configured Debian sources; no files were changed.".into());
     }
@@ -435,7 +485,10 @@ fn active_testing_codename() -> Option<String> {
     // Match each cached Release to the exact URI + suite pair configured in
     // that source. Do not let stale metadata from a different mirror classify
     // an otherwise unrelated source as Testing.
-    for (uri, candidate, legacy_list) in configured_archive_sources() {
+    let Ok(sources) = configured_archive_sources() else {
+        return None;
+    };
+    for (uri, candidate, legacy_list) in sources {
         if candidate != "testing" && candidate != installed_codename {
             continue;
         }
@@ -1223,18 +1276,19 @@ fn file_has_managed_official_source(content: &str, is_sources: bool) -> bool {
     }
 }
 
-fn status() -> &'static str {
-    if !is_debian() {
-        return "not-debian";
+fn status() -> Result<&'static str, String> {
+    if !is_debian()? {
+        return Ok("not-debian");
     }
     let testing_codename = active_testing_codename();
     let mut testing = false;
     let mut sid = false;
     let mut unsupported = false;
 
-    for path in apt_files() {
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        match path.extension().and_then(|s| s.to_str()) {
+    for path in apt_files()? {
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("Cannot read APT source {}: {error}", path.display()))?;
+        match path.extension().and_then(|value| value.to_str()) {
             Some("sources") => {
                 for stanza in deb822_blocks(&text) {
                     if !stanza_enabled(&stanza) || !stanza_is_official(&stanza) {
@@ -1284,14 +1338,14 @@ fn status() -> &'static str {
     }
 
     if unsupported {
-        return "unsupported";
+        return Ok("unsupported");
     }
-    match (testing, sid) {
+    Ok(match (testing, sid) {
         (true, true) => "mixed",
         (true, false) => "testing",
         (false, true) => "sid",
         _ => "unknown",
-    }
+    })
 }
 
 fn backup(path: &Path, stamp: &str) -> io::Result<()> {
@@ -1305,18 +1359,23 @@ fn backup(path: &Path, stamp: &str) -> io::Result<()> {
 }
 
 fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
-    let tmp = path.with_extension(format!("dcs-tmp-{}", std::process::id()));
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("dcs-tmp-{}-{sequence}", std::process::id()));
+    let mut created_temp = false;
     let write_result = (|| -> io::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)?;
+        created_temp = true;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         if let Ok(metadata) = fs::metadata(path) {
             fs::set_permissions(&tmp, metadata.permissions())?;
         }
         fs::rename(&tmp, path)?;
+        created_temp = false;
         // Directory fsync improves crash durability where supported. The rename
         // has already committed, so a directory-sync error must not report the
         // write as failed and leave the caller unaware that this file changed.
@@ -1327,7 +1386,7 @@ fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
         }
         Ok(())
     })();
-    if write_result.is_err() {
+    if write_result.is_err() && created_temp {
         let _ = fs::remove_file(&tmp);
     }
     write_result
@@ -1364,10 +1423,61 @@ impl SwitchLock {
         Ok(Self { _file: file })
     }
 }
-
 const LEGACY_LIST_NAME: &str = "debian-channel-switcher.list";
 const CANONICAL_SOURCES_NAME: &str = "debian-channel-switcher.sources";
 const MIGRATED_LINE_MARKER: &str = "# DCS-migrated-to-deb822: ";
+
+fn commit_file_changes(
+    changed_files: Vec<(PathBuf, Option<String>, String)>,
+    summary: &str,
+) -> Result<(), String> {
+    if changed_files.is_empty() {
+        return Err("No source-file changes were prepared.".into());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("System clock error while creating the backup ID: {error}"))?;
+    let stamp = format!("{}-{}", now.as_secs(), now.subsec_nanos());
+
+    for (path, original, _) in &changed_files {
+        if original.is_some() {
+            backup(path, &stamp)
+                .map_err(|error| format!("Backup failed for {}: {error}", path.display()))?;
+        }
+    }
+
+    let mut written: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for (path, original, new_content) in &changed_files {
+        if let Err(error) = atomic_write(path, new_content) {
+            let mut rollback_errors = Vec::new();
+            for (done_path, old_content) in written.iter().rev() {
+                let restore_result = if let Some(old) = old_content {
+                    atomic_write(done_path, old)
+                } else {
+                    fs::remove_file(done_path)
+                };
+                if let Err(restore_error) = restore_result {
+                    rollback_errors.push(format!("{}: {}", done_path.display(), restore_error));
+                }
+            }
+            if rollback_errors.is_empty() {
+                return Err(format!(
+                    "Could not update {}: {error}. All previously changed files were restored.",
+                    path.display()
+                ));
+            }
+            return Err(format!(
+                "Could not update {}: {error}. IMPORTANT: rollback was incomplete for: {}. Restore the originals from {BACKUP_ROOT}/{stamp} before running apt update.",
+                path.display(),
+                rollback_errors.join("; ")
+            ));
+        }
+        written.push((path.clone(), original.clone()));
+    }
+
+    println!("{summary} Backup: {BACKUP_ROOT}/{stamp}");
+    Ok(())
+}
 
 #[cfg(test)]
 fn parse_legacy_official_line(line: &str) -> Result<Option<String>, String> {
@@ -1690,7 +1800,7 @@ fn migrate_managed_legacy_list_for_codename(
 }
 
 fn switch(target: &str) -> Result<(), String> {
-    if !is_debian() {
+    if !is_debian()? {
         return Err("This application only supports Debian.".into());
     }
     if target != "testing" && target != "sid" {
@@ -1703,7 +1813,7 @@ fn switch(target: &str) -> Result<(), String> {
     // of the host's live APT configuration (especially in regression tests).
     let testing_codename = active_testing_codename();
 
-    let files = apt_files();
+    let files = apt_files()?;
     let legacy_list_path = PathBuf::from("/etc/apt/sources.list.d").join(LEGACY_LIST_NAME);
     let canonical_sources_path =
         PathBuf::from("/etc/apt/sources.list.d").join(CANONICAL_SOURCES_NAME);
@@ -1801,58 +1911,69 @@ fn switch(target: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let stamp = format!(
-        "{}-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos()
-    );
-    for (path, original, _) in &changed_files {
-        if original.is_some() {
-            backup(path, &stamp)
-                .map_err(|e| format!("Backup failed for {}: {e}", path.display()))?;
-        }
-    }
-
-    let mut written: Vec<(PathBuf, Option<String>)> = Vec::new();
-    for (path, original, new_content) in &changed_files {
-        if let Err(e) = atomic_write(path, new_content) {
-            let mut rollback_errors = Vec::new();
-            for (done_path, old_content) in written.iter().rev() {
-                let restore_result = if let Some(old) = old_content {
-                    atomic_write(done_path, old)
-                } else {
-                    fs::remove_file(done_path)
-                };
-                if let Err(restore_error) = restore_result {
-                    rollback_errors.push(format!("{}: {}", done_path.display(), restore_error));
-                }
-            }
-            if rollback_errors.is_empty() {
-                return Err(format!(
-                    "Could not update {}: {e}. All previously changed files were restored.",
-                    path.display()
-                ));
-            }
-            return Err(format!("Could not update {}: {e}. IMPORTANT: rollback was incomplete for: {}. Restore the originals from {BACKUP_ROOT}/{stamp} before running apt update.", path.display(), rollback_errors.join("; ")));
-        }
-        written.push((path.clone(), original.clone()));
-    }
-
-    println!("Switched official Debian repositories to {target}. Legacy DCS .list entries were migrated to the canonical Deb822 .sources file where applicable. Third-party sources were preserved. Backup: {BACKUP_ROOT}/{stamp}");
+    mirrors::validate_apt_configuration(&changed_files)?;
+    commit_file_changes(
+        changed_files,
+        &format!(
+            "Switched official Debian repositories to {target}. Legacy DCS .list entries were migrated to the canonical Deb822 .sources file where applicable. Third-party sources were preserved."
+        ),
+    )?;
     Ok(())
 }
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("status") => {
-            println!("{}", status());
+        Some("status") => match status() {
+            Ok(state) => println!("{state}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
+        Some("mirror-test") if args.len() == 1 => {
+            let outcome = mirrors::current_archive_mirrors()
+                .and_then(|current| mirrors::test_mirrors().map(|results| (current, results)));
+            match outcome {
+                Ok((current, results)) => {
+                    let best = results.first().map(|result| result.url.as_str());
+                    let already_best = best.is_some_and(|best| {
+                        !current.is_empty()
+                            && current
+                                .iter()
+                                .all(|configured| mirrors::same_mirror_identity(configured, best))
+                    });
+                    print!("CURRENT");
+                    for mirror in &current {
+                        print!("\t{mirror}");
+                    }
+                    println!();
+                    println!("SAME\t{already_best}");
+                    for result in results {
+                        println!(
+                            "{}\t{:.3}\t{:.1}\t{}",
+                            result.url,
+                            result.speed_mib_s,
+                            result.latency_ms,
+                            result.downloaded_bytes
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("set-mirror") if args.len() == 2 => {
+            if !is_root() {
+                eprintln!("Administrative privileges are required.");
+                std::process::exit(1);
+            }
+            if let Err(error) = mirrors::set_mirror(&args[1]) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
         }
         Some("switch") if args.len() == 2 => {
             if !is_root() {
@@ -1865,7 +1986,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("Usage: dcs-backend status | switch <testing|sid>");
+            eprintln!("Usage: dcs-backend status | mirror-test | set-mirror <official-url> | switch <testing|sid>");
             std::process::exit(2);
         }
     }

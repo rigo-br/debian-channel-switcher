@@ -6,10 +6,10 @@
   <vendor>Debian Channel Switcher</vendor>
   <vendor_url>https://www.debian.org/</vendor_url>
   <action id="org.rigobr.DebianChannelSwitcher.manage">
-    <description>Change Debian APT repository channels</description>
-    <description xml:lang="pt_BR">Alterar os canais dos repositórios APT do Debian</description>
-    <message>Authentication is required to change Debian repositories</message>
-    <message xml:lang="pt_BR">É necessária autenticação para alterar os repositórios Debian</message>
+    <description>Manage Debian APT repository channels and mirrors</description>
+    <description xml:lang="pt_BR">Gerenciar canais e mirrors dos repositórios APT do Debian</description>
+    <message>Authentication is required to manage Debian repositories</message>
+    <message xml:lang="pt_BR">É necessária autenticação para gerenciar os repositórios Debian</message>
     <icon_name>debian-channel-switcher</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>

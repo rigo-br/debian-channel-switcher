@@ -1,3 +1,33 @@
+debian-channel-switcher (27.6.0) unstable; urgency=medium
+
+  * Redesign the interface with native libadwaita groups and rows.
+  * Restore the "Made by Rigo" credit and add an About dialog.
+
+ -- Rigo <rigo@localhost>  Thu, 31 Dec 2026 20:00:00 -0300
+
+debian-channel-switcher (27.5.4) unstable; urgency=medium
+
+  * Restore the labels of the mirror search and apply buttons.
+  * Ask for "apt update" before changing away from a mirror that has not
+    been verified locally, instead of failing unclearly.
+  * Stop the build script from reformatting sources before checking them.
+  * Remove duplicated README items and restore the changelog history.
+
+ -- Rigo <rigo@localhost>  Thu, 31 Dec 2026 19:00:00 -0300
+
+debian-channel-switcher (27.5.3) unstable; urgency=medium
+
+  * Detect the currently configured official Debian archive mirror before
+    presenting benchmark results.
+  * Disable mirror application when the best result is already configured,
+    treating HTTP/HTTPS and trailing-slash variants as the same mirror.
+  * Disable application when current official sources cannot be identified
+    safely; ignore disabled, security and third-party sources.
+  * Add regression tests for mirror detection, identity comparison and
+    backend result parsing.
+
+ -- Rigo <rigo@localhost>  Thu, 31 Dec 2026 17:59:00 -0300
+
 debian-channel-switcher (27.4.3) unstable; urgency=medium
 
   * Avoid rejecting the canonical Debian security endpoint because of a
